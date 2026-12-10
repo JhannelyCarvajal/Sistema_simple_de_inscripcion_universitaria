@@ -357,7 +357,7 @@ async function renderOferta() {
 function grillaHorario(bloques) {
   const dias = ['Hora', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
   const horas = ['07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00'];
-  let html = `<div class="horario-grid">${dias.map((d) => `<div class="head">${d}</div>`).join('')}`;
+  let html = `<div class="horario-scroll"><div class="horario-grid">${dias.map((d) => `<div class="head">${d}</div>`).join('')}`;
   for (const h of horas) {
     html += `<div class="head">${h}</div>`;
     for (let dia = 1; dia <= 7; dia++) {
@@ -365,7 +365,7 @@ function grillaHorario(bloques) {
       html += b ? `<div class="bloque">${esc(b.materia_codigo || b.materia)}<br>${esc(b.paralelo)}<br>${esc(b.hora_inicio)}-${esc(b.hora_fin)}</div>` : '<div></div>';
     }
   }
-  return html + '</div>';
+  return html + '</div></div>';
 }
 
 async function renderHorario(docente) {
@@ -476,3 +476,4 @@ async function init() {
 }
 
 init();
+
