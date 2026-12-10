@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sistema de Inscripción Universitaria</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="login-view" class="login-view">
+    <form id="login-form" class="card login-card">
+      <h1>Inscripción Universitaria</h1>
+      <p class="muted">Ingresa con tu cuenta institucional</p>
+      <label>Correo electrónico<input type="email" id="login-email" required autocomplete="username"></label>
+      <label>Contraseña<input type="password" id="login-password" required autocomplete="current-password"></label>
+      <button type="submit" class="primary">Iniciar sesión</button>
+      <div id="login-error" class="error"></div>
+    </form>
+  </div>
+
+  <div id="app-view" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand">Universidad<span>Inscripciones</span></div>
+      <nav id="menu"></nav>
+      <button id="logout" class="ghost">Cerrar sesión</button>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <div><strong id="user-name"></strong> <span id="user-role" class="badge"></span></div>
+        <div>
+          <button id="btn-password" class="ghost">Cambiar contraseña</button>
+        </div>
+      </header>
+      <main id="content"></main>
+    </div>
+  </div>
+
+  <div id="modal" class="modal hidden">
+    <div class="card modal-card">
+      <h2 id="modal-title"></h2>
+      <form id="modal-form"></form>
+      <div id="modal-error" class="error"></div>
+      <div class="modal-actions">
+        <button type="button" id="modal-cancel" class="ghost">Cancelar</button>
+        <button type="button" id="modal-save" class="primary">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
