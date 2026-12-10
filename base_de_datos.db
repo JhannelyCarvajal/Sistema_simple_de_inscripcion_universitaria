@@ -1,0 +1,371 @@
+-- =====================================================================
+-- SISTEMA DE INSCRIPCIÓN UNIVERSITARIA  |  PostgreSQL 18
+-- Uso en pgAdmin 4:
+-- =====================================================================
+
+-- ---------- Limpieza (orden inverso a las dependencias) ---------------
+DROP VIEW  IF EXISTS v_inscripciones_detalle;
+DROP VIEW  IF EXISTS v_grupos_cupos;
+DROP TABLE IF EXISTS inscripciones        CASCADE;
+DROP TABLE IF EXISTS horarios             CASCADE;
+DROP TABLE IF EXISTS grupos               CASCADE;
+DROP TABLE IF EXISTS aulas                CASCADE;
+DROP TABLE IF EXISTS periodos_academicos  CASCADE;
+DROP TABLE IF EXISTS prerrequisitos       CASCADE;
+DROP TABLE IF EXISTS plan_estudios        CASCADE;
+DROP TABLE IF EXISTS materias             CASCADE;
+DROP TABLE IF EXISTS estudiantes          CASCADE;
+DROP TABLE IF EXISTS docentes             CASCADE;
+DROP TABLE IF EXISTS carreras             CASCADE;
+DROP TABLE IF EXISTS facultades           CASCADE;
+DROP TABLE IF EXISTS usuarios             CASCADE;
+DROP TABLE IF EXISTS roles                CASCADE;
+DROP FUNCTION IF EXISTS validar_inscripcion();
+
+-- =====================================================================
+-- 1. SEGURIDAD Y PERSONAS
+-- =====================================================================
+CREATE TABLE roles (
+    id      SMALLINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    nombre  TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE usuarios (
+    id             INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    rol_id         SMALLINT NOT NULL REFERENCES roles(id),
+    email          TEXT NOT NULL UNIQUE,
+    password_hash  TEXT NOT NULL,          -- NUNCA guardar la contraseña en texto plano
+    activo         BOOLEAN NOT NULL DEFAULT TRUE,
+    creado_en      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_usuarios_email CHECK (email LIKE '%_@_%')
+);
+
+-- =====================================================================
+-- 2. ESTRUCTURA ACADÉMICA
+-- =====================================================================
+CREATE TABLE facultades (
+    id      INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    nombre  TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE carreras (
+    id                   INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    facultad_id          INT NOT NULL REFERENCES facultades(id),
+    nombre               TEXT NOT NULL UNIQUE,
+    duracion_semestres   SMALLINT NOT NULL CHECK (duracion_semestres > 0)
+);
+
+CREATE TABLE estudiantes (
+    id                INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    usuario_id        INT NOT NULL UNIQUE REFERENCES usuarios(id),
+    carrera_id        INT NOT NULL REFERENCES carreras(id),
+    codigo            TEXT NOT NULL UNIQUE,      -- código/registro universitario
+    cedula            TEXT NOT NULL UNIQUE,
+    nombres           TEXT NOT NULL,
+    apellidos         TEXT NOT NULL,
+    telefono          TEXT,
+    fecha_nacimiento  DATE CHECK (fecha_nacimiento < CURRENT_DATE),
+    estado            TEXT NOT NULL DEFAULT 'activo'
+                      CHECK (estado IN ('activo', 'inactivo', 'egresado')),
+    creado_en         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE docentes (
+    id            INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    usuario_id    INT NOT NULL UNIQUE REFERENCES usuarios(id),
+    cedula        TEXT NOT NULL UNIQUE,
+    nombres       TEXT NOT NULL,
+    apellidos     TEXT NOT NULL,
+    especialidad  TEXT
+);
+
+CREATE TABLE materias (
+    id        INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    codigo    TEXT NOT NULL UNIQUE,
+    nombre    TEXT NOT NULL,
+    creditos  SMALLINT NOT NULL CHECK (creditos > 0)
+);
+
+-- Malla curricular: qué materias tiene cada carrera y en qué semestre
+CREATE TABLE plan_estudios (
+    carrera_id  INT NOT NULL REFERENCES carreras(id) ON DELETE CASCADE,
+    materia_id  INT NOT NULL REFERENCES materias(id) ON DELETE CASCADE,
+    semestre    SMALLINT NOT NULL CHECK (semestre BETWEEN 1 AND 12),
+    PRIMARY KEY (carrera_id, materia_id)
+);
+
+-- Una materia puede tener varios prerrequisitos
+CREATE TABLE prerrequisitos (
+    materia_id        INT NOT NULL REFERENCES materias(id) ON DELETE CASCADE,
+    prerrequisito_id  INT NOT NULL REFERENCES materias(id) ON DELETE CASCADE,
+    PRIMARY KEY (materia_id, prerrequisito_id),
+    CONSTRAINT ck_prerreq_distinta CHECK (materia_id <> prerrequisito_id)
+);
+
+-- =====================================================================
+-- 3. OFERTA DEL PERIODO
+-- =====================================================================
+CREATE TABLE periodos_academicos (
+    id                  INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    nombre              TEXT NOT NULL UNIQUE,      -- ej. '2027-I'
+    fecha_inicio        DATE NOT NULL,
+    fecha_fin           DATE NOT NULL,
+    inscripcion_inicio  DATE NOT NULL,
+    inscripcion_fin     DATE NOT NULL,
+    activo              BOOLEAN NOT NULL DEFAULT FALSE,
+    CONSTRAINT ck_periodo_fechas CHECK (fecha_fin > fecha_inicio),
+    CONSTRAINT ck_periodo_inscripcion CHECK (inscripcion_fin >= inscripcion_inicio)
+);
+
+CREATE TABLE aulas (
+    id         INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    nombre     TEXT NOT NULL UNIQUE,
+    capacidad  SMALLINT NOT NULL CHECK (capacidad > 0)
+);
+
+-- Lo que realmente se oferta: una materia, en un periodo, con un docente
+CREATE TABLE grupos (
+    id           INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    materia_id   INT NOT NULL REFERENCES materias(id),
+    periodo_id   INT NOT NULL REFERENCES periodos_academicos(id),
+    docente_id   INT REFERENCES docentes(id),
+    aula_id      INT REFERENCES aulas(id),
+    paralelo     TEXT NOT NULL DEFAULT 'A',
+    cupo_maximo  SMALLINT NOT NULL CHECK (cupo_maximo > 0),
+    UNIQUE (materia_id, periodo_id, paralelo)
+);
+
+-- Un grupo puede tener varias clases por semana
+CREATE TABLE horarios (
+    id           INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    grupo_id     INT NOT NULL REFERENCES grupos(id) ON DELETE CASCADE,
+    dia_semana   SMALLINT NOT NULL CHECK (dia_semana BETWEEN 1 AND 7),  -- 1=lunes ... 7=domingo
+    hora_inicio  TIME NOT NULL,
+    hora_fin     TIME NOT NULL,
+    CONSTRAINT ck_horario_horas CHECK (hora_fin > hora_inicio)
+);
+
+-- =====================================================================
+-- 4. INSCRIPCIONES (también sirven de historial académico)
+-- =====================================================================
+CREATE TABLE inscripciones (
+    id                  INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    estudiante_id       INT NOT NULL REFERENCES estudiantes(id),
+    grupo_id            INT NOT NULL REFERENCES grupos(id),
+    fecha_inscripcion   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    estado              TEXT NOT NULL DEFAULT 'inscrito'
+                        CHECK (estado IN ('inscrito', 'retirado', 'aprobado', 'reprobado')),
+    nota_final          NUMERIC(5,2) CHECK (nota_final IS NULL OR nota_final BETWEEN 0 AND 100),
+    UNIQUE (estudiante_id, grupo_id)
+);
+
+-- =====================================================================
+-- 5. ÍNDICES (búsquedas frecuentes y claves foráneas)
+-- =====================================================================
+CREATE INDEX ix_estudiantes_carrera   ON estudiantes(carrera_id);
+CREATE INDEX ix_plan_materia          ON plan_estudios(materia_id);
+CREATE INDEX ix_prerreq_requerida     ON prerrequisitos(prerrequisito_id);
+CREATE INDEX ix_grupos_periodo        ON grupos(periodo_id);
+CREATE INDEX ix_grupos_materia        ON grupos(materia_id);
+CREATE INDEX ix_grupos_docente        ON grupos(docente_id);
+CREATE INDEX ix_horarios_grupo        ON horarios(grupo_id);
+CREATE INDEX ix_inscripciones_grupo   ON inscripciones(grupo_id);
+CREATE INDEX ix_inscripciones_estado  ON inscripciones(estudiante_id, estado);
+
+-- =====================================================================
+-- 6. REGLAS DE NEGOCIO EN LA BASE DE DATOS (trigger)
+-- =====================================================================
+CREATE OR REPLACE FUNCTION validar_inscripcion()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_cupo      INT;
+    v_materia   INT;
+    v_periodo   INT;
+    v_ins_ini   DATE;
+    v_ins_fin   DATE;
+    v_ocupados  INT;
+BEGIN
+    -- Solo se valida cuando la inscripción pasa a 'inscrito'
+    IF NEW.estado <> 'inscrito' THEN
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'UPDATE' AND OLD.estado = 'inscrito' THEN
+        RETURN NEW;
+    END IF;
+
+    -- Bloquea la fila del grupo: evita que dos inscripciones simultáneas superen el cupo
+    SELECT g.cupo_maximo, g.materia_id, g.periodo_id,
+           p.inscripcion_inicio, p.inscripcion_fin
+      INTO v_cupo, v_materia, v_periodo, v_ins_ini, v_ins_fin
+      FROM grupos g
+      JOIN periodos_academicos p ON p.id = g.periodo_id
+     WHERE g.id = NEW.grupo_id
+       FOR UPDATE OF g;
+
+    -- 1) Periodo de inscripciones abierto
+    IF CURRENT_DATE NOT BETWEEN v_ins_ini AND v_ins_fin THEN
+        RAISE EXCEPTION 'Las inscripciones de este periodo no están abiertas (del % al %)',
+            v_ins_ini, v_ins_fin USING ERRCODE = 'P0001';
+    END IF;
+
+    -- 2) Cupo disponible
+    SELECT COUNT(*) INTO v_ocupados
+      FROM inscripciones
+     WHERE grupo_id = NEW.grupo_id
+       AND estado <> 'retirado'
+       AND id IS DISTINCT FROM NEW.id;
+    IF v_ocupados >= v_cupo THEN
+        RAISE EXCEPTION 'No hay cupos disponibles en este grupo' USING ERRCODE = 'P0002';
+    END IF;
+
+    -- 3) No repetir la misma materia en el mismo periodo
+    IF EXISTS (
+        SELECT 1
+          FROM inscripciones i
+          JOIN grupos g ON g.id = i.grupo_id
+         WHERE i.estudiante_id = NEW.estudiante_id
+           AND g.materia_id   = v_materia
+           AND g.periodo_id   = v_periodo
+           AND i.estado      <> 'retirado'
+           AND i.id IS DISTINCT FROM NEW.id
+    ) THEN
+        RAISE EXCEPTION 'El estudiante ya está inscrito en esta materia en este periodo'
+            USING ERRCODE = 'P0003';
+    END IF;
+
+    -- 4) Prerrequisitos aprobados
+    IF EXISTS (
+        SELECT 1
+          FROM prerrequisitos pr
+         WHERE pr.materia_id = v_materia
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM inscripciones i
+                 JOIN grupos g ON g.id = i.grupo_id
+                WHERE i.estudiante_id = NEW.estudiante_id
+                  AND g.materia_id    = pr.prerrequisito_id
+                  AND i.estado        = 'aprobado'
+           )
+    ) THEN
+        RAISE EXCEPTION 'El estudiante no cumple los prerrequisitos de esta materia'
+            USING ERRCODE = 'P0004';
+    END IF;
+
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_validar_inscripcion
+    BEFORE INSERT OR UPDATE ON inscripciones
+    FOR EACH ROW EXECUTE FUNCTION validar_inscripcion();
+
+-- =====================================================================
+-- 7. VISTAS ÚTILES PARA LA API
+-- =====================================================================
+CREATE VIEW v_grupos_cupos AS
+SELECT g.id            AS grupo_id,
+       p.nombre        AS periodo,
+       m.codigo        AS materia_codigo,
+       m.nombre        AS materia,
+       m.creditos,
+       g.paralelo,
+       d.nombres || ' ' || d.apellidos AS docente,
+       a.nombre        AS aula,
+       g.cupo_maximo,
+       COUNT(i.id) FILTER (WHERE i.estado <> 'retirado')              AS inscritos,
+       g.cupo_maximo - COUNT(i.id) FILTER (WHERE i.estado <> 'retirado') AS cupos_disponibles
+  FROM grupos g
+  JOIN materias m              ON m.id = g.materia_id
+  JOIN periodos_academicos p   ON p.id = g.periodo_id
+  LEFT JOIN docentes d         ON d.id = g.docente_id
+  LEFT JOIN aulas a            ON a.id = g.aula_id
+  LEFT JOIN inscripciones i    ON i.grupo_id = g.id
+ GROUP BY g.id, p.nombre, m.codigo, m.nombre, m.creditos, g.paralelo,
+          d.nombres, d.apellidos, a.nombre, g.cupo_maximo;
+
+CREATE VIEW v_inscripciones_detalle AS
+SELECT i.id               AS inscripcion_id,
+       e.id               AS estudiante_id,
+       e.codigo           AS estudiante_codigo,
+       e.nombres || ' ' || e.apellidos AS estudiante,
+       p.nombre           AS periodo,
+       m.codigo           AS materia_codigo,
+       m.nombre           AS materia,
+       m.creditos,
+       g.paralelo,
+       i.estado,
+       i.nota_final,
+       i.fecha_inscripcion
+  FROM inscripciones i
+  JOIN estudiantes e          ON e.id = i.estudiante_id
+  JOIN grupos g               ON g.id = i.grupo_id
+  JOIN materias m             ON m.id = g.materia_id
+  JOIN periodos_academicos p  ON p.id = g.periodo_id;
+
+-- =====================================================================
+-- 8. DATOS DE PREBA
+-- =====================================================================
+INSERT INTO roles (nombre) VALUES ('administrador'), ('docente'), ('estudiante');
+
+INSERT INTO usuarios (rol_id, email, password_hash)
+SELECT id, 'admin@universidad.edu',      'CAMBIAR_POR_HASH' FROM roles WHERE nombre = 'administrador';
+INSERT INTO usuarios (rol_id, email, password_hash)
+SELECT id, 'docente1@universidad.edu',   'CAMBIAR_POR_HASH' FROM roles WHERE nombre = 'docente';
+INSERT INTO usuarios (rol_id, email, password_hash)
+SELECT id, 'estudiante1@universidad.edu','CAMBIAR_POR_HASH' FROM roles WHERE nombre = 'estudiante';
+
+INSERT INTO facultades (nombre) VALUES ('Ciencias y Tecnología');
+
+INSERT INTO carreras (facultad_id, nombre, duracion_semestres)
+SELECT id, 'Ingeniería de Sistemas', 10 FROM facultades WHERE nombre = 'Ciencias y Tecnología';
+
+INSERT INTO materias (codigo, nombre, creditos) VALUES
+    ('MAT101', 'Cálculo I', 5),
+    ('MAT102', 'Cálculo II', 5),
+    ('INF101', 'Introducción a la Programación', 4),
+    ('INF102', 'Estructuras de Datos', 4);
+
+INSERT INTO plan_estudios (carrera_id, materia_id, semestre)
+SELECT c.id, m.id, v.sem
+  FROM (VALUES ('MAT101', 1), ('INF101', 1), ('MAT102', 2), ('INF102', 2)) AS v(cod, sem)
+  JOIN materias m ON m.codigo = v.cod
+ CROSS JOIN carreras c
+ WHERE c.nombre = 'Ingeniería de Sistemas';
+
+INSERT INTO prerrequisitos (materia_id, prerrequisito_id)
+SELECT m.id, p.id
+  FROM materias m, materias p
+ WHERE (m.codigo, p.codigo) IN (('MAT102', 'MAT101'), ('INF102', 'INF101'));
+
+INSERT INTO periodos_academicos
+    (nombre, fecha_inicio, fecha_fin, inscripcion_inicio, inscripcion_fin, activo)
+VALUES
+    ('2027-I', '2027-03-01', '2027-07-15', '2026-12-01', '2027-02-28', TRUE);
+
+INSERT INTO aulas (nombre, capacidad) VALUES ('A-101', 40), ('Lab-1', 25);
+
+INSERT INTO docentes (usuario_id, cedula, nombres, apellidos, especialidad)
+SELECT id, '1000001', 'Carlos', 'Mendoza', 'Programación'
+  FROM usuarios WHERE email = 'docente1@universidad.edu';
+
+INSERT INTO estudiantes (usuario_id, carrera_id, codigo, cedula, nombres, apellidos)
+SELECT u.id, c.id, 'EST-0001', '2000001', 'Ana', 'Quispe'
+  FROM usuarios u, carreras c
+ WHERE u.email = 'estudiante1@universidad.edu' AND c.nombre = 'Ingeniería de Sistemas';
+
+-- INF101 con cupo 2 para poder probar fácilmente el error de "cupo lleno"
+INSERT INTO grupos (materia_id, periodo_id, docente_id, aula_id, paralelo, cupo_maximo)
+SELECT m.id, p.id, d.id, a.id, 'A', v.cupo
+  FROM (VALUES ('MAT101', 'A-101', 30), ('INF101', 'Lab-1', 2)) AS v(cod, aula, cupo)
+  JOIN materias m ON m.codigo = v.cod
+  JOIN aulas a    ON a.nombre = v.aula
+ CROSS JOIN periodos_academicos p
+ CROSS JOIN docentes d
+ WHERE p.nombre = '2027-I' AND d.cedula = '1000001';
+
+INSERT INTO horarios (grupo_id, dia_semana, hora_inicio, hora_fin)
+SELECT g.id, v.dia, v.ini::time, v.fin::time
+  FROM (VALUES ('MAT101', 1, '08:00', '10:00'), ('MAT101', 3, '08:00', '10:00'),
+               ('INF101', 2, '10:00', '12:00'), ('INF101', 4, '10:00', '12:00')) AS v(cod, dia, ini, fin)
+  JOIN materias m ON m.codigo = v.cod
+  JOIN grupos g   ON g.materia_id = m.id;
