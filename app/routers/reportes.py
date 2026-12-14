@@ -73,6 +73,18 @@ def ocupacion(
     )
 
 
+@router.get("/auditoria")
+def auditoria(limit: int = 100, offset: int = 0, _=admin):
+    with connection() as conn, cursor(conn) as cur:
+        return cur.execute(
+            """SELECT a.id, a.usuario_id, u.email, a.accion, a.tabla, a.registro_id,
+                      a.detalles, a.creado_en
+                 FROM auditoria a LEFT JOIN usuarios u ON u.id = a.usuario_id
+                ORDER BY a.creado_en DESC, a.id DESC LIMIT %s OFFSET %s""",
+            (limit, offset),
+        ).fetchall()
+
+
 @router.get("/reportes/sin-inscripciones")
 def sin_inscripciones(limit: int = 100, offset: int = 0, _=admin):
     with connection() as conn, cursor(conn) as cur:

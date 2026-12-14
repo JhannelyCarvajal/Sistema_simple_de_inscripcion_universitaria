@@ -2,6 +2,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends
 
+from ..auxiliares import registrar_auditoria
 from ..config import settings
 from ..db import connection, cursor
 from ..schemas import NotasIn
@@ -88,6 +89,8 @@ def registrar_notas(grupo_id: int, datos: NotasIn, doc: dict = Depends(docente_a
         grupo = _grupo_del_docente(cur, grupo_id, doc["id"])
         if grupo["fecha_inicio"] > date.today():
             raise ErrorApp(409, "PERIODO_NO_INICIADO", "El periodo aún no ha iniciado")
+        if grupo["fecha_fin"] < date.today():
+            raise ErrorApp(409, "PERIODO_FINALIZADO", "El periodo ya ha terminado; no se pueden cambiar notas")
 
         inscripciones = {
             f["id"]: f
@@ -104,12 +107,25 @@ def registrar_notas(grupo_id: int, datos: NotasIn, doc: dict = Depends(docente_a
             if fila["estado"] not in ("inscrito", "aprobado", "reprobado"):
                 raise ErrorApp(409, "ESTADO_INVALIDO", "Una inscripción no está activa para calificar")
 
+        usuario_id = cur.execute(
+            "SELECT usuario_id FROM docentes WHERE id = %s", (doc["id"],)
+        ).fetchone()["usuario_id"]
         with conn.transaction():
             for nota in datos.notas:
                 estado = "aprobado" if nota.nota_final >= settings.nota_aprobacion else "reprobado"
+                anterior = inscripciones[nota.inscripcion_id]
                 cur.execute(
                     "UPDATE inscripciones SET nota_final = %s, estado = %s WHERE id = %s",
                     (nota.nota_final, estado, nota.inscripcion_id),
+                )
+                registrar_auditoria(
+                    cur, usuario_id, "NOTA", "inscripciones", nota.inscripcion_id,
+                    {
+                        "nota_anterior": float(anterior["nota_final"]) if anterior["nota_final"] is not None else None,
+                        "nota_nueva": nota.nota_final,
+                        "estado_anterior": anterior["estado"],
+                        "estado_nuevo": estado,
+                    },
                 )
     return {"mensaje": f"Notas registradas para {len(datos.notas)} inscripción(es)"}
 

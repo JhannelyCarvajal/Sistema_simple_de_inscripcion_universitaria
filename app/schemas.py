@@ -3,6 +3,10 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
+PATRON_NOMBRE = r"^[A-Za-zÁÉÍÓÚáéíóúÑñÜü '-]+$"
+PATRON_CODIGO = r"^[A-Za-z0-9_-]+$"
+PATRON_DIGITOS = r"^\d+$"
+
 
 class EntradaBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -23,18 +27,18 @@ class ResetPasswordIn(EntradaBase):
 
 
 class FacultadIn(EntradaBase):
-    nombre: str = Field(min_length=2)
+    nombre: str = Field(min_length=2, pattern=PATRON_NOMBRE)
 
 
 class CarreraIn(EntradaBase):
     facultad_id: int
-    nombre: str = Field(min_length=2)
+    nombre: str = Field(min_length=2, pattern=PATRON_NOMBRE)
     duracion_semestres: int = Field(gt=0, le=20)
 
 
 class MateriaIn(EntradaBase):
-    codigo: str = Field(min_length=2)
-    nombre: str = Field(min_length=2)
+    codigo: str = Field(min_length=2, pattern=PATRON_CODIGO)
+    nombre: str = Field(min_length=2, pattern=PATRON_NOMBRE)
     creditos: int = Field(gt=0, le=30)
 
 
@@ -48,7 +52,7 @@ class PrerrequisitoIn(EntradaBase):
 
 
 class PeriodoIn(EntradaBase):
-    nombre: str = Field(min_length=3)
+    nombre: str = Field(min_length=3, pattern=PATRON_CODIGO)
     fecha_inicio: date
     fecha_fin: date
     inscripcion_inicio: date
@@ -64,7 +68,7 @@ class PeriodoIn(EntradaBase):
 
 
 class AulaIn(EntradaBase):
-    nombre: str = Field(min_length=1)
+    nombre: str = Field(min_length=1, pattern=PATRON_CODIGO)
     capacidad: int = Field(gt=0)
 
 
@@ -73,7 +77,7 @@ class GrupoIn(EntradaBase):
     periodo_id: int
     docente_id: Optional[int] = None
     aula_id: Optional[int] = None
-    paralelo: str = Field(min_length=1, max_length=5)
+    paralelo: str = Field(min_length=1, max_length=5, pattern=PATRON_CODIGO)
     cupo_maximo: int = Field(gt=0)
 
 
@@ -91,40 +95,40 @@ class HorarioIn(EntradaBase):
 
 class EstudianteIn(EntradaBase):
     carrera_id: int
-    codigo: str = Field(min_length=2)
-    cedula: str = Field(min_length=2)
-    nombres: str = Field(min_length=2)
-    apellidos: str = Field(min_length=2)
+    codigo: str = Field(min_length=2, pattern=PATRON_CODIGO)
+    cedula: str = Field(min_length=2, pattern=PATRON_DIGITOS)
+    nombres: str = Field(min_length=2, pattern=PATRON_NOMBRE)
+    apellidos: str = Field(min_length=2, pattern=PATRON_NOMBRE)
     email: EmailStr
     password: Optional[str] = Field(default=None, min_length=8)
-    telefono: Optional[str] = None
+    telefono: Optional[str] = Field(default=None, pattern=PATRON_DIGITOS)
     fecha_nacimiento: Optional[date] = None
 
 
 class EstudianteUpdate(EntradaBase):
     carrera_id: Optional[int] = None
-    codigo: Optional[str] = None
-    cedula: Optional[str] = None
-    nombres: Optional[str] = None
-    apellidos: Optional[str] = None
-    telefono: Optional[str] = None
+    codigo: Optional[str] = Field(default=None, pattern=PATRON_CODIGO)
+    cedula: Optional[str] = Field(default=None, pattern=PATRON_DIGITOS)
+    nombres: Optional[str] = Field(default=None, pattern=PATRON_NOMBRE)
+    apellidos: Optional[str] = Field(default=None, pattern=PATRON_NOMBRE)
+    telefono: Optional[str] = Field(default=None, pattern=PATRON_DIGITOS)
     fecha_nacimiento: Optional[date] = None
 
 
 class DocenteIn(EntradaBase):
-    cedula: str = Field(min_length=2)
-    nombres: str = Field(min_length=2)
-    apellidos: str = Field(min_length=2)
-    especialidad: Optional[str] = None
+    cedula: str = Field(min_length=2, pattern=PATRON_DIGITOS)
+    nombres: str = Field(min_length=2, pattern=PATRON_NOMBRE)
+    apellidos: str = Field(min_length=2, pattern=PATRON_NOMBRE)
+    especialidad: Optional[str] = Field(default=None, pattern=PATRON_NOMBRE)
     email: EmailStr
     password: Optional[str] = Field(default=None, min_length=8)
 
 
 class DocenteUpdate(EntradaBase):
-    cedula: Optional[str] = None
-    nombres: Optional[str] = None
-    apellidos: Optional[str] = None
-    especialidad: Optional[str] = None
+    cedula: Optional[str] = Field(default=None, pattern=PATRON_DIGITOS)
+    nombres: Optional[str] = Field(default=None, pattern=PATRON_NOMBRE)
+    apellidos: Optional[str] = Field(default=None, pattern=PATRON_NOMBRE)
+    especialidad: Optional[str] = Field(default=None, pattern=PATRON_NOMBRE)
 
 
 class EstadoIn(EntradaBase):

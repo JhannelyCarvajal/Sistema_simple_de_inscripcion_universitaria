@@ -29,6 +29,13 @@ button:disabled { opacity: .48; cursor: not-allowed; }
 .hidden { display: none !important; }
 .muted { color: var(--muted); }
 .error { color: #b42332; margin-top: 10px; min-height: 20px; font-size: .9rem; }
+.live-error { display: none; margin: 12px 22px 0; padding: 10px 14px; border-radius: 10px; background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; font-size: .9rem; }
+.live-error.visible { display: block; }
+.campo { margin: 16px 0; }
+.campo label { margin: 0; }
+.campo-error { display: block; min-height: 16px; margin-top: 4px; color: #b42332; font-size: .78rem; }
+input.invalido, select.invalido { border-color: #ef4444; background: #fff7f7; }
+.nota-error { color: #b42332; font-size: .75rem; display: block; }
 .ok { color: #15803d; }
 .card, .stat, .materia { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
 .card { padding: 26px; }

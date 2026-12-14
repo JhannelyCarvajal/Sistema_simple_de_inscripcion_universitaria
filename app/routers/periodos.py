@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from ..auxiliares import actualizar, horarios_grupo, obtener_o_404
+from ..auxiliares import actualizar, horarios_grupo, obtener_o_404, registrar_auditoria
 from ..db import connection, cursor
 from ..schemas import AulaIn, GrupoIn, HorarioIn, PeriodoIn
 from ..seguridad import ErrorApp, requerir_rol, usuario_actual
@@ -11,11 +11,13 @@ cualquiera = Depends(usuario_actual)
 
 
 @router.get("/api/periodos")
-def listar_periodos(limit: int = 100, offset: int = 0, _=cualquiera):
+def listar_periodos(q: str = "", limit: int = 100, offset: int = 0, _=cualquiera):
     with connection() as conn, cursor(conn) as cur:
         return cur.execute(
-            "SELECT * FROM periodos_academicos ORDER BY fecha_inicio DESC LIMIT %s OFFSET %s",
-            (limit, offset),
+            """SELECT * FROM periodos_academicos
+                WHERE %s = '' OR nombre ILIKE %s
+                ORDER BY fecha_inicio DESC LIMIT %s OFFSET %s""",
+            (q, f"%{q}%", limit, offset),
         ).fetchall()
 
 
@@ -57,7 +59,7 @@ def eliminar_periodo(periodo_id: int, _=admin):
 
 
 @router.post("/api/periodos/{periodo_id}/activar")
-def activar_periodo(periodo_id: int, _=admin):
+def activar_periodo(periodo_id: int, usuario: dict = admin):
     with connection() as conn, cursor(conn) as cur:
         obtener_o_404(cur, "periodos_academicos", periodo_id)
         with conn.transaction():
@@ -65,14 +67,18 @@ def activar_periodo(periodo_id: int, _=admin):
             cur.execute(
                 "UPDATE periodos_academicos SET activo = true WHERE id = %s", (periodo_id,)
             )
+            registrar_auditoria(cur, usuario["id"], "ACTIVAR_PERIODO", "periodos_academicos", periodo_id)
     return {"mensaje": "Periodo activado", "periodo_id": periodo_id}
 
 
 @router.get("/api/aulas")
-def listar_aulas(limit: int = 100, offset: int = 0, _=cualquiera):
+def listar_aulas(q: str = "", limit: int = 100, offset: int = 0, _=cualquiera):
     with connection() as conn, cursor(conn) as cur:
         return cur.execute(
-            "SELECT * FROM aulas ORDER BY nombre LIMIT %s OFFSET %s", (limit, offset)
+            """SELECT * FROM aulas
+                WHERE %s = '' OR nombre ILIKE %s
+                ORDER BY nombre LIMIT %s OFFSET %s""",
+            (q, f"%{q}%", limit, offset),
         ).fetchall()
 
 
@@ -89,7 +95,18 @@ def crear_aula(datos: AulaIn, _=admin):
 def editar_aula(aula_id: int, datos: AulaIn, _=admin):
     with connection() as conn, cursor(conn) as cur:
         obtener_o_404(cur, "aulas", aula_id)
-        actualizar(cur, "aulas", aula_id, datos.model_dump(exclude_unset=True))
+        valores = datos.model_dump(exclude_unset=True)
+        if valores.get("capacidad") is not None:
+            maximo = cur.execute(
+                "SELECT COALESCE(MAX(cupo_maximo), 0) AS n FROM grupos WHERE aula_id = %s",
+                (aula_id,),
+            ).fetchone()["n"]
+            if maximo > valores["capacidad"]:
+                raise ErrorApp(
+                    409, "CAPACIDAD_INSUFICIENTE",
+                    f"No se puede bajar la capacidad a {valores['capacidad']}: hay grupos con cupo de {maximo}",
+                )
+        actualizar(cur, "aulas", aula_id, valores)
         return cur.execute("SELECT * FROM aulas WHERE id = %s", (aula_id,)).fetchone()
 
 
@@ -149,6 +166,7 @@ def _listar_grupos(cur, where: list[str], params: list, limit: int, offset: int)
 
 @router.get("/api/grupos")
 def listar_grupos(
+    q: str = "",
     periodo_id: int | None = None,
     materia_id: int | None = None,
     limit: int = 100,
@@ -156,6 +174,12 @@ def listar_grupos(
     _=cualquiera,
 ):
     where, params = [], []
+    if q:
+        where.append(
+            "(v.materia_codigo ILIKE %s OR v.materia ILIKE %s OR v.docente ILIKE %s "
+            "OR v.aula ILIKE %s OR g.paralelo ILIKE %s)"
+        )
+        params += [f"%{q}%"] * 5
     if periodo_id is not None:
         where.append("g.periodo_id = %s")
         params.append(periodo_id)

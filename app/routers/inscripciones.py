@@ -4,13 +4,14 @@ from fastapi import APIRouter, Depends
 from psycopg import Error as PsycopgError
 
 from ..auxiliares import (
-    choque_con_inscripciones,
+    choques_de_grupos,
     creditos_del_periodo,
     horarios_de_grupos,
     obtener_o_404,
     periodo_activo,
     periodo_abierto,
     prerrequisitos_faltantes,
+    registrar_auditoria,
     validaciones_pre_inscripcion,
 )
 from ..config import settings
@@ -57,14 +58,45 @@ def _insertar_o_reinscribir(conn, cur, estudiante_id: int, grupo_id: int):
 
 
 def _inscribir(conn, cur, estudiante: dict, grupo_id: int):
+    # Bloquea al estudiante para que dos inscripciones simultáneas no superen
+    # el límite de créditos ni generen un choque de horario.
+    cur.execute("SELECT id FROM estudiantes WHERE id = %s FOR UPDATE", (estudiante["id"],))
     validaciones_pre_inscripcion(cur, estudiante, {"grupo_id": grupo_id})
     id_inscripcion, accion = _insertar_o_reinscribir(conn, cur, estudiante["id"], grupo_id)
+    registrar_auditoria(
+        cur, estudiante["usuario_id"], "INSCRIPCION" if accion == "creada" else "REINSCRIPCION",
+        "inscripciones", id_inscripcion,
+        {"estudiante_id": estudiante["id"], "grupo_id": grupo_id},
+    )
     return {
         "mensaje": "Inscripción registrada" if accion == "creada" else "Reinscripción registrada",
         "accion": accion,
         "inscripcion_id": id_inscripcion,
         "grupo_id": grupo_id,
     }
+
+
+def _inscripcion_con_periodo(cur, inscripcion_id: int):
+    return cur.execute(
+        """SELECT i.*, p.fecha_fin, m.codigo AS materia_codigo, g.id AS grupo_id
+             FROM inscripciones i
+             JOIN grupos g ON g.id = i.grupo_id
+             JOIN periodos_academicos p ON p.id = g.periodo_id
+             JOIN materias m ON m.id = g.materia_id
+            WHERE i.id = %s""",
+        (inscripcion_id,),
+    ).fetchone()
+
+
+def _validar_retiro(fila) -> None:
+    if fila is None:
+        raise ErrorApp(404, "NO_ENCONTRADO", "La inscripción no existe")
+    if fila["estado"] != "inscrito":
+        raise ErrorApp(409, "ESTADO_INVALIDO", "La inscripción no está en estado inscrito")
+    if fila["nota_final"] is not None:
+        raise ErrorApp(409, "YA_CALIFICADA", "No puedes retirarte de una materia ya calificada")
+    if fila["fecha_fin"] < date.today():
+        raise ErrorApp(409, "PERIODO_FINALIZADO", "El periodo ya ha terminado")
 
 
 @router.get("/api/admin/grupos/{grupo_id}/inscritos")
@@ -74,8 +106,13 @@ def inscritos_del_grupo(grupo_id: int, limit: int = 100, offset: int = 0, _=admi
         return cur.execute(
             """SELECT i.id AS inscripcion_id, i.estado, i.nota_final, i.fecha_inscripcion,
                       e.id AS estudiante_id, e.codigo, e.cedula,
-                      e.nombres || ' ' || e.apellidos AS estudiante
-                 FROM inscripciones i JOIN estudiantes e ON e.id = i.estudiante_id
+                      e.nombres || ' ' || e.apellidos AS estudiante,
+                      (i.estado = 'inscrito' AND i.nota_final IS NULL
+                       AND p.fecha_fin >= CURRENT_DATE) AS puede_retirar
+                 FROM inscripciones i
+                 JOIN estudiantes e ON e.id = i.estudiante_id
+                 JOIN grupos g ON g.id = i.grupo_id
+                 JOIN periodos_academicos p ON p.id = g.periodo_id
                 WHERE i.grupo_id = %s AND i.estado <> 'retirado'
                 ORDER BY e.apellidos, e.nombres LIMIT %s OFFSET %s""",
             (grupo_id, limit, offset),
@@ -91,13 +128,16 @@ def inscribir_admin(datos: AdminInscripcionIn, _=admin):
 
 
 @router.patch("/api/admin/inscripciones/{inscripcion_id}/retirar")
-def retirar_admin(inscripcion_id: int, _=admin):
+def retirar_admin(inscripcion_id: int, usuario: dict = admin):
     with connection() as conn, cursor(conn) as cur:
-        inscripcion = obtener_o_404(cur, "inscripciones", inscripcion_id)
-        if inscripcion["estado"] != "inscrito":
-            raise ErrorApp(409, "ESTADO_INVALIDO", "La inscripción no está en estado inscrito")
+        inscripcion = _inscripcion_con_periodo(cur, inscripcion_id)
+        _validar_retiro(inscripcion)
         cur.execute(
             "UPDATE inscripciones SET estado = 'retirado' WHERE id = %s", (inscripcion_id,)
+        )
+        registrar_auditoria(
+            cur, usuario["id"], "RETIRO_ADMIN", "inscripciones", inscripcion_id,
+            {"estudiante_id": inscripcion["estudiante_id"], "grupo_id": inscripcion["grupo_id"]},
         )
     return {"mensaje": "Estudiante retirado del grupo"}
 
@@ -187,6 +227,10 @@ def oferta(
         faltantes_por_materia = {
             mid: prerrequisitos_faltantes(cur, est["id"], mid) for mid in materias_ids
         }
+        choques_por_grupo = choques_de_grupos(
+            cur, est["id"], periodo["id"],
+            {g["grupo_id"]: horarios.get(g["grupo_id"], []) for g in grupos},
+        )
         creditos_actuales = creditos_del_periodo(cur, est["id"], periodo["id"])
         abierto = periodo_abierto(periodo)
         activo = est["estado"] == "activo"
@@ -195,16 +239,7 @@ def oferta(
         for g in grupos:
             bloques = horarios.get(g["grupo_id"], [])
             faltantes = faltantes_por_materia[g["materia_id"]]
-            choques = [
-                {
-                    "materia": c["materia"],
-                    "paralelo": c["paralelo"],
-                    "dia_semana": c["dia_semana"],
-                    "hora_inicio": c["hora_inicio"],
-                    "hora_fin": c["hora_fin"],
-                }
-                for c in _choques_de_bloques(cur, est["id"], periodo["id"], bloques)
-            ]
+            choques = choques_por_grupo[g["grupo_id"]]
             razones = []
             ya_inscrito = g["grupo_id"] in inscritos_en
             ya_aprobada = g["materia_id"] in aprobadas
@@ -242,10 +277,6 @@ def oferta(
         return resultado
 
 
-def _choques_de_bloques(cur, estudiante_id: int, periodo_id: int, bloques: list[dict]):
-    return choque_con_inscripciones(cur, estudiante_id, periodo_id, bloques)
-
-
 @router.post("/api/estudiante/inscripciones", status_code=201)
 def inscribirse(datos: InscripcionIn, est: dict = Depends(estudiante_actual)):
     with connection() as conn, cursor(conn) as cur:
@@ -255,27 +286,18 @@ def inscribirse(datos: InscripcionIn, est: dict = Depends(estudiante_actual)):
 @router.patch("/api/estudiante/inscripciones/{inscripcion_id}/retirar")
 def retirarse(inscripcion_id: int, est: dict = Depends(estudiante_actual)):
     with connection() as conn, cursor(conn) as cur:
-        fila = cur.execute(
-            """SELECT i.*, g.periodo_id, p.fecha_fin, m.codigo AS materia_codigo
-                 FROM inscripciones i
-                 JOIN grupos g ON g.id = i.grupo_id
-                 JOIN periodos_academicos p ON p.id = g.periodo_id
-                 JOIN materias m ON m.id = g.materia_id
-                WHERE i.id = %s""",
-            (inscripcion_id,),
-        ).fetchone()
+        fila = _inscripcion_con_periodo(cur, inscripcion_id)
         if fila is None:
             raise ErrorApp(404, "NO_ENCONTRADO", "La inscripción no existe")
         if fila["estudiante_id"] != est["id"]:
             raise ErrorApp(403, "PROHIBIDO", "Esta inscripción no te pertenece")
-        if fila["estado"] != "inscrito":
-            raise ErrorApp(409, "ESTADO_INVALIDO", "La inscripción no está en estado inscrito")
-        if fila["nota_final"] is not None:
-            raise ErrorApp(409, "YA_CALIFICADA", "No puedes retirarte de una materia ya calificada")
-        if fila["fecha_fin"] < date.today():
-            raise ErrorApp(409, "PERIODO_FINALIZADO", "El periodo ya ha terminado")
+        _validar_retiro(fila)
         cur.execute(
             "UPDATE inscripciones SET estado = 'retirado' WHERE id = %s", (inscripcion_id,)
+        )
+        registrar_auditoria(
+            cur, est["usuario_id"], "RETIRO", "inscripciones", inscripcion_id,
+            {"grupo_id": fila["grupo_id"]},
         )
     return {"mensaje": f"Retirado de {fila['materia_codigo']}"}
 

@@ -17,8 +17,27 @@ async function api(path, options = {}) {
   const res = await fetch('/api' + path, { ...options, headers, body: options.body ? JSON.stringify(options.body) : undefined });
   let data;
   try { data = await res.json(); } catch { data = { detail: await res.text() }; }
-  if (!res.ok) throw new Error(data.detail || `Error ${res.status}`);
+  if (!res.ok) {
+    const mensaje = data.detail || `Error ${res.status}`;
+    mostrarErrorEnVivo(mensaje);
+    throw new Error(mensaje);
+  }
+  limpiarErrorEnVivo();
   return data;
+}
+
+function mostrarErrorEnVivo(mensaje) {
+  const destino = $('#live-error');
+  if (!destino) return;
+  destino.textContent = mensaje;
+  destino.classList.add('visible');
+}
+
+function limpiarErrorEnVivo() {
+  const destino = $('#live-error');
+  if (!destino) return;
+  destino.textContent = '';
+  destino.classList.remove('visible');
 }
 
 function toast(mensaje) {
@@ -34,58 +53,127 @@ function errorEn(destino, error) {
   destino.textContent = error.message || String(error);
 }
 
+const RE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SOLO_LETRAS = /^[A-Za-zÁÉÍÓÚáéíóúÑñÜü '-]+$/;
+const SOLO_LETRAS_BAD = /[^A-Za-zÁÉÍÓÚáéíóúÑñÜü '-]/g;
+const SOLO_CODIGO = /^[A-Za-z0-9_-]+$/;
+const SOLO_CODIGO_BAD = /[^A-Za-z0-9_-]/g;
+const SOLO_DIGITOS = /^\d+$/;
+const SOLO_DIGITOS_BAD = /\D/g;
+const MSG_LETRAS = 'Solo se permiten letras, espacios, guiones y apóstrofos';
+const MSG_CODIGO = 'Solo letras, números, guiones y guiones bajos';
+const MSG_DIGITOS = 'Solo se permiten números';
+
+function validarControl(campo, control, form) {
+  const valor = control.value;
+  if (campo.required !== false && String(valor).trim() === '') return 'Este campo es obligatorio';
+  if (String(valor).trim() === '') return '';
+  if (campo.type === 'email' && !RE_EMAIL.test(valor)) return 'Correo electrónico inválido';
+  if (campo.type === 'number') {
+    const n = Number(valor);
+    if (Number.isNaN(n)) return 'Debe ser un número';
+    if (campo.integer && !Number.isInteger(n)) return 'Debe ser un número entero';
+    if (campo.min !== undefined && n < campo.min) return `El valor mínimo es ${campo.min}`;
+    if (campo.max !== undefined && n > campo.max) return `El valor máximo es ${campo.max}`;
+  }
+  if (campo.patron && !campo.patron.test(valor)) return campo.mensajePatron || 'Formato inválido';
+  if (campo.minLength && String(valor).length < campo.minLength) return `Mínimo ${campo.minLength} caracteres`;
+  if (campo.maxLength && String(valor).length > campo.maxLength) return `Máximo ${campo.maxLength} caracteres`;
+  if (campo.validar) return campo.validar(valor, form, control) || '';
+  return '';
+}
+
+function validarFechasPeriodo(form) {
+  const ini = form.elements.fecha_inicio?.value;
+  const fin = form.elements.fecha_fin?.value;
+  const iini = form.elements.inscripcion_inicio?.value;
+  const ifin = form.elements.inscripcion_fin?.value;
+  if (ini && fin && fin <= ini) return 'La fecha de fin debe ser posterior al inicio';
+  if (iini && ifin && ifin < iini) return 'El fin de inscripciones no puede ser menor al inicio';
+  return '';
+}
+
+function validarHora(form) {
+  const ini = form.elements.hora_inicio?.value;
+  const fin = form.elements.hora_fin?.value;
+  if (ini && fin && fin <= ini) return 'La hora de fin debe ser posterior a la de inicio';
+  return '';
+}
+
+function validarCupo(valor, form) {
+  const opcion = form.elements.aula_id?.selectedOptions[0];
+  const capacidad = opcion?.dataset.capacidad;
+  if (capacidad && Number(valor) > Number(capacidad)) return `El cupo no puede superar la capacidad del aula (${capacidad})`;
+  return '';
+}
+
+function validarNacimiento(valor) {
+  const ayer = new Date();
+  ayer.setDate(ayer.getDate() - 1);
+  if (valor >= ayer.toISOString().slice(0, 10)) return 'La fecha de nacimiento debe ser anterior a hoy';
+  return '';
+}
+
 const MENUS = {
   administrador: [
     ['dashboard', 'Dashboard'], ['facultades', 'Facultades'], ['carreras', 'Carreras'],
     ['materias', 'Materias'], ['plan', 'Plan de estudios'], ['periodos', 'Periodos'],
     ['aulas', 'Aulas'], ['grupos', 'Grupos y horarios'], ['estudiantes', 'Estudiantes'],
-    ['docentes', 'Docentes'], ['reportes', 'Reportes'],
+    ['docentes', 'Docentes'], ['reportes', 'Reportes'], ['auditoria', 'Auditoría'],
   ],
   estudiante: [['inicio', 'Inicio'], ['oferta', 'Oferta de materias'], ['horario', 'Mi horario'], ['inscripciones', 'Mis inscripciones'], ['historial', 'Historial académico']],
   docente: [['grupos-docente', 'Mis grupos'], ['inscritos-docente', 'Inscritos y notas'], ['horario-docente', 'Mi horario']],
 };
 
 const CAMPOS = {
-  facultades: [{ name: 'nombre', label: 'Nombre' }],
+  facultades: [{ name: 'nombre', label: 'Nombre', patron: SOLO_LETRAS, sanitizar: SOLO_LETRAS_BAD, mensajePatron: MSG_LETRAS }],
   carreras: [
     { name: 'facultad_id', label: 'Facultad', type: 'select', options: () => api('/facultades').then((x) => x.map((f) => ({ value: f.id, label: f.nombre }))) },
-    { name: 'nombre', label: 'Nombre' },
-    { name: 'duracion_semestres', label: 'Duración (semestres)', type: 'number' },
+    { name: 'nombre', label: 'Nombre', minLength: 2, patron: SOLO_LETRAS, sanitizar: SOLO_LETRAS_BAD, mensajePatron: MSG_LETRAS },
+    { name: 'duracion_semestres', label: 'Duración (semestres)', type: 'number', min: 1, max: 20, integer: true },
   ],
   materias: [
-    { name: 'codigo', label: 'Código' }, { name: 'nombre', label: 'Nombre' },
-    { name: 'creditos', label: 'Créditos', type: 'number' },
+    { name: 'codigo', label: 'Código', minLength: 2, maxLength: 20, patron: SOLO_CODIGO, sanitizar: SOLO_CODIGO_BAD, mensajePatron: MSG_CODIGO },
+    { name: 'nombre', label: 'Nombre', minLength: 2, patron: SOLO_LETRAS, sanitizar: SOLO_LETRAS_BAD, mensajePatron: MSG_LETRAS },
+    { name: 'creditos', label: 'Créditos', type: 'number', min: 1, max: 30, integer: true },
   ],
-  aulas: [{ name: 'nombre', label: 'Nombre' }, { name: 'capacidad', label: 'Capacidad', type: 'number' }],
+  aulas: [
+    { name: 'nombre', label: 'Nombre', minLength: 1, patron: SOLO_CODIGO, sanitizar: SOLO_CODIGO_BAD, mensajePatron: MSG_CODIGO },
+    { name: 'capacidad', label: 'Capacidad', type: 'number', min: 1, integer: true },
+  ],
   periodos: [
-    { name: 'nombre', label: 'Nombre' },
+    { name: 'nombre', label: 'Nombre', minLength: 3, patron: SOLO_CODIGO, sanitizar: SOLO_CODIGO_BAD, mensajePatron: MSG_CODIGO },
     { name: 'fecha_inicio', label: 'Inicio del periodo', type: 'date' },
-    { name: 'fecha_fin', label: 'Fin del periodo', type: 'date' },
+    { name: 'fecha_fin', label: 'Fin del periodo', type: 'date', validar: (_, form) => validarFechasPeriodo(form) },
     { name: 'inscripcion_inicio', label: 'Inicio de inscripciones', type: 'date' },
-    { name: 'inscripcion_fin', label: 'Fin de inscripciones', type: 'date' },
+    { name: 'inscripcion_fin', label: 'Fin de inscripciones', type: 'date', validar: (_, form) => validarFechasPeriodo(form) },
   ],
   estudiantes: [
-    { name: 'codigo', label: 'Código' }, { name: 'cedula', label: 'Cédula' },
-    { name: 'nombres', label: 'Nombres' }, { name: 'apellidos', label: 'Apellidos' },
+    { name: 'codigo', label: 'Código', minLength: 2, patron: SOLO_CODIGO, sanitizar: SOLO_CODIGO_BAD, mensajePatron: MSG_CODIGO },
+    { name: 'cedula', label: 'Cédula', minLength: 2, patron: SOLO_DIGITOS, sanitizar: SOLO_DIGITOS_BAD, mensajePatron: MSG_DIGITOS },
+    { name: 'nombres', label: 'Nombres', minLength: 2, patron: SOLO_LETRAS, sanitizar: SOLO_LETRAS_BAD, mensajePatron: MSG_LETRAS },
+    { name: 'apellidos', label: 'Apellidos', minLength: 2, patron: SOLO_LETRAS, sanitizar: SOLO_LETRAS_BAD, mensajePatron: MSG_LETRAS },
     { name: 'email', label: 'Correo', type: 'email', soloCrear: true },
-    { name: 'password', label: 'Contraseña temporal (opcional)', type: 'text', soloCrear: true },
+    { name: 'password', label: 'Contraseña temporal (opcional)', type: 'password', soloCrear: true, required: false, minLength: 8 },
     { name: 'carrera_id', label: 'Carrera', type: 'select', options: () => api('/carreras').then((x) => x.map((f) => ({ value: f.id, label: f.nombre }))) },
-    { name: 'telefono', label: 'Teléfono' },
-    { name: 'fecha_nacimiento', label: 'Fecha de nacimiento', type: 'date' },
+    { name: 'telefono', label: 'Teléfono', required: false, patron: SOLO_DIGITOS, sanitizar: SOLO_DIGITOS_BAD, mensajePatron: MSG_DIGITOS },
+    { name: 'fecha_nacimiento', label: 'Fecha de nacimiento', type: 'date', required: false, validar: validarNacimiento },
   ],
   docentes: [
-    { name: 'cedula', label: 'Cédula' }, { name: 'nombres', label: 'Nombres' },
-    { name: 'apellidos', label: 'Apellidos' }, { name: 'especialidad', label: 'Especialidad' },
+    { name: 'cedula', label: 'Cédula', minLength: 2, patron: SOLO_DIGITOS, sanitizar: SOLO_DIGITOS_BAD, mensajePatron: MSG_DIGITOS },
+    { name: 'nombres', label: 'Nombres', minLength: 2, patron: SOLO_LETRAS, sanitizar: SOLO_LETRAS_BAD, mensajePatron: MSG_LETRAS },
+    { name: 'apellidos', label: 'Apellidos', minLength: 2, patron: SOLO_LETRAS, sanitizar: SOLO_LETRAS_BAD, mensajePatron: MSG_LETRAS },
+    { name: 'especialidad', label: 'Especialidad', required: false, patron: SOLO_LETRAS, sanitizar: SOLO_LETRAS_BAD, mensajePatron: MSG_LETRAS },
     { name: 'email', label: 'Correo', type: 'email', soloCrear: true },
-    { name: 'password', label: 'Contraseña temporal (opcional)', type: 'text', soloCrear: true },
+    { name: 'password', label: 'Contraseña temporal (opcional)', type: 'password', soloCrear: true, required: false, minLength: 8 },
   ],
   grupos: [
     { name: 'materia_id', label: 'Materia', type: 'select', options: () => api('/materias').then((x) => x.map((f) => ({ value: f.id, label: `${f.codigo} - ${f.nombre}` }))) },
     { name: 'periodo_id', label: 'Periodo', type: 'select', options: () => api('/periodos').then((x) => x.map((f) => ({ value: f.id, label: f.nombre }))) },
-    { name: 'docente_id', label: 'Docente', type: 'select', options: () => api('/docentes').then((x) => [{ value: '', label: 'Sin docente' }, ...x.map((f) => ({ value: f.id, label: `${f.nombres} ${f.apellidos}` }))]) },
-    { name: 'aula_id', label: 'Aula', type: 'select', options: () => api('/aulas').then((x) => [{ value: '', label: 'Sin aula' }, ...x.map((f) => ({ value: f.id, label: `${f.nombre} (${f.capacidad})` }))]) },
-    { name: 'paralelo', label: 'Paralelo' },
-    { name: 'cupo_maximo', label: 'Cupo máximo', type: 'number' },
+    { name: 'docente_id', label: 'Docente', type: 'select', required: false, options: () => api('/docentes').then((x) => [{ value: '', label: 'Sin docente' }, ...x.map((f) => ({ value: f.id, label: `${f.nombres} ${f.apellidos}` }))]) },
+    { name: 'aula_id', label: 'Aula', type: 'select', required: false, options: () => api('/aulas').then((x) => [{ value: '', label: 'Sin aula' }, ...x.map((f) => ({ value: f.id, label: `${f.nombre} (${f.capacidad})`, extra: `data-capacidad="${f.capacidad}"` }))]) },
+    { name: 'paralelo', label: 'Paralelo', minLength: 1, maxLength: 5, patron: SOLO_CODIGO, sanitizar: SOLO_CODIGO_BAD, mensajePatron: MSG_CODIGO },
+    { name: 'cupo_maximo', label: 'Cupo máximo', type: 'number', min: 1, integer: true, validar: validarCupo },
   ],
 };
 
@@ -109,37 +197,74 @@ async function abrirFormulario(titulo, campos, valores, guardar) {
   const form = $('#modal-form');
   form.innerHTML = '';
   $('#modal-error').textContent = '';
+  limpiarErrorEnVivo();
+  const activos = [];
+
   for (const campo of campos) {
     if (valores && campo.soloCrear) continue;
+    const bloque = document.createElement('div');
+    bloque.className = 'campo';
     const label = document.createElement('label');
     label.textContent = campo.label;
     let control;
     if (campo.type === 'select') {
       control = document.createElement('select');
       const opciones = campo.options ? await campo.options() : [];
-      control.innerHTML = opciones.map((o) => `<option value="${esc(o.value)}" ${String(valores?.[campo.name] ?? '') === String(o.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+      control.innerHTML = '<option value="">Seleccione...</option>' + opciones.map((o) => `<option value="${esc(o.value)}" ${o.extra || ''} ${String(valores?.[campo.name] ?? '') === String(o.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
     } else {
       control = document.createElement('input');
       control.type = campo.type || 'text';
       control.value = valores?.[campo.name] ?? '';
-      if (campo.type === 'number') control.step = 'any';
+      if (campo.type === 'number') control.step = campo.integer ? '1' : 'any';
+      if (campo.min !== undefined) control.min = campo.min;
+      if (campo.max !== undefined) control.max = campo.max;
     }
     control.name = campo.name;
     control.required = campo.required !== false;
+    const mensaje = document.createElement('span');
+    mensaje.className = 'campo-error';
     label.appendChild(control);
-    form.appendChild(label);
+    bloque.append(label, mensaje);
+    form.appendChild(bloque);
+    activos.push({ campo, control, mensaje });
   }
+
+  const validarTodo = () => {
+    let valido = true;
+    for (const item of activos) {
+      const error = validarControl(item.campo, item.control, form);
+      item.mensaje.textContent = error;
+      item.control.classList.toggle('invalido', Boolean(error));
+      if (error) valido = false;
+    }
+    $('#modal-save').disabled = !valido;
+    return valido;
+  };
+
+  for (const item of activos) {
+    const alCambiar = () => {
+      if (item.campo.sanitizar) item.control.value = item.control.value.replace(item.campo.sanitizar, '');
+      validarTodo();
+    };
+    item.control.addEventListener('input', alCambiar);
+    item.control.addEventListener('change', alCambiar);
+  }
+  validarTodo();
+
   state.modalSubmit = async () => {
+    if (!validarTodo()) return;
     const datos = {};
     for (const campo of campos) {
       if (valores && campo.soloCrear) continue;
       const el = form.elements[campo.name];
       if (!el) continue;
       let v = el.value;
-      if (campo.type === 'number' || (campo.type === 'select' && /_id$/.test(campo.name))) v = v === '' ? null : Number(v);
+      if (v === '' && campo.required === false) v = null;
+      else if (campo.type === 'number' || (campo.type === 'select' && /_id$/.test(campo.name))) v = v === '' ? null : Number(v);
       datos[campo.name] = v;
     }
-    try { await guardar(datos); cerrarModal(); } catch (e) { errorEn($('#modal-error'), e); }
+    $('#modal-save').disabled = true;
+    try { await guardar(datos); cerrarModal(); } catch (e) { errorEn($('#modal-error'), e); $('#modal-save').disabled = false; }
   };
   $('#modal').classList.remove('hidden');
 }
@@ -173,6 +298,7 @@ async function render() {
     case 'horarios-grupo': await renderHorariosGrupo(); break;
     case 'inscritos-grupo': await renderInscritosGrupo(); break;
     case 'reportes': await renderReportes(); break;
+    case 'auditoria': await renderAuditoria(); break;
     default: await renderCrud(sec); break;
   }
 }
@@ -207,7 +333,7 @@ async function renderCrud(clave) {
       } else if (acc === 'prereq') {
         state.materiaId = id; state.section = 'prerrequisitos'; navegar();
       } else if (acc === 'reset') {
-        await abrirFormulario('Restablecer contraseña', [{ name: 'nueva', label: 'Nueva contraseña (mín. 8)' }], null, async (d) => { await api(`/usuarios/${id}/reset-password`, { method: 'POST', body: d }); toast('Contraseña restablecida'); });
+        await abrirFormulario('Restablecer contraseña', [{ name: 'nueva', label: 'Nueva contraseña (mín. 8)', type: 'password', minLength: 8 }], null, async (d) => { await api(`/usuarios/${id}/reset-password`, { method: 'POST', body: d }); toast('Contraseña restablecida'); });
       } else if (acc === 'estado') {
         await abrirFormulario('Cambiar estado', [{ name: 'estado', label: 'Estado', type: 'select', options: async () => ['activo', 'inactivo', 'egresado'].map((v) => ({ value: v, label: v })) }], null, async (d) => { await api(`/estudiantes/${id}/estado`, { method: 'PATCH', body: d }); toast('Estado actualizado'); cargar(); });
       }
@@ -232,7 +358,7 @@ async function renderPlan() {
   $('#agregar').onclick = async () => {
     await abrirFormulario('Agregar materia al plan', [
       { name: 'materia_id', label: 'Materia', type: 'select', options: () => api('/materias').then((x) => x.map((m) => ({ value: m.id, label: `${m.codigo} - ${m.nombre}` }))) },
-      { name: 'semestre', label: 'Semestre', type: 'number' },
+      { name: 'semestre', label: 'Semestre', type: 'number', min: 1, max: 12, integer: true },
     ], null, async (d) => { await api(`/carreras/${state.carreraId}/plan`, { method: 'POST', body: d }); toast('Agregada'); cargar(); });
   };
   await cargar();
@@ -297,9 +423,9 @@ async function renderHorariosGrupo() {
     $('#lista').querySelectorAll('button').forEach((b) => b.onclick = async () => { try { await api(`/grupos/${state.grupoId}/horarios/${b.dataset.id}`, { method: 'DELETE' }); cargar(); } catch (e) { toast(e.message); } });
   };
   $('#agregar').onclick = async () => abrirFormulario('Nuevo bloque', [
-    { name: 'dia_semana', label: 'Día (1=Lunes, 7=Domingo)', type: 'number' },
+    { name: 'dia_semana', label: 'Día (1=Lunes, 7=Domingo)', type: 'number', min: 1, max: 7, integer: true },
     { name: 'hora_inicio', label: 'Hora inicio (08:00)', type: 'time' },
-    { name: 'hora_fin', label: 'Hora fin (10:00)', type: 'time' },
+    { name: 'hora_fin', label: 'Hora fin (10:00)', type: 'time', validar: validarHora },
   ], null, async (d) => { await api(`/grupos/${state.grupoId}/horarios`, { method: 'POST', body: d }); toast('Agregado'); cargar(); });
   await cargar();
 }
@@ -310,7 +436,7 @@ async function renderInscritosGrupo() {
   const cargar = async () => {
     const filas = await api(`/admin/grupos/${state.grupoId}/inscritos`);
     const cols = [{ key: 'codigo', label: 'Código' }, { key: 'estudiante', label: 'Estudiante' }, { key: 'cedula', label: 'Cédula' }, { key: 'estado', label: 'Estado' }, { key: 'nota_final', label: 'Nota' }];
-    $('#lista').innerHTML = tabla(cols, filas, (f) => `<button class="danger" data-id="${f.inscripcion_id}">Retirar</button>`);
+    $('#lista').innerHTML = tabla(cols, filas, (f) => `<button class="danger" data-id="${f.inscripcion_id}" ${f.puede_retirar ? '' : 'disabled title="No se puede retirar: ya calificada o periodo terminado"'}>Retirar</button>`);
     $('#lista').querySelectorAll('button').forEach((b) => b.onclick = async () => { try { await api(`/admin/inscripciones/${b.dataset.id}/retirar`, { method: 'PATCH' }); cargar(); } catch (e) { toast(e.message); } });
   };
   $('#inscribir').onclick = async () => abrirFormulario('Inscribir manualmente', [
@@ -398,14 +524,37 @@ async function renderInscritosDocente() {
   if (!state.grupoId && grupos.length) state.grupoId = grupos[0].id;
   const root = $('#content');
   root.innerHTML = `<h2>Inscritos y notas</h2><div class="toolbar"><select id="grupo">${grupos.map((g) => `<option value="${g.id}" ${g.id == state.grupoId ? 'selected' : ''}>${esc(g.materia_codigo)} · ${esc(g.periodo)} · ${esc(g.paralelo)}</option>`).join('')}</select><button id="guardar" class="primary">Guardar notas</button></div><div id="lista"></div>`;
+  let validarNotas = () => false;
   const cargar = async () => {
     const filas = await api(`/docente/grupos/${state.grupoId}/inscritos`);
-    $('#lista').innerHTML = filas.length ? `<div class="table-wrap"><table><thead><tr><th>Código</th><th>Estudiante</th><th>Estado</th><th>Nota final</th></tr></thead><tbody>${filas.map((f) => `<tr><td>${esc(f.codigo)}</td><td>${esc(f.estudiante)}</td><td>${esc(f.estado)}</td><td><input type="number" min="0" max="100" step="0.01" data-id="${f.inscripcion_id}" value="${esc(f.nota_final ?? '')}" style="width:100px"></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No hay inscritos.</p>';
+    $('#lista').innerHTML = filas.length ? `<div class="table-wrap"><table><thead><tr><th>Código</th><th>Estudiante</th><th>Estado</th><th>Nota final</th></tr></thead><tbody>${filas.map((f) => `<tr><td>${esc(f.codigo)}</td><td>${esc(f.estudiante)}</td><td>${esc(f.estado)}</td><td><input type="number" min="0" max="100" step="0.01" class="nota-input" data-id="${f.inscripcion_id}" value="${esc(f.nota_final ?? '')}"><span class="nota-error"></span></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No hay inscritos.</p>';
+    validarNotas = () => {
+      const inputs = [...$('#lista').querySelectorAll('input[data-id]')];
+      let valido = true;
+      for (const input of inputs) {
+        let error = '';
+        if (input.value !== '') {
+          const nota = Number(input.value);
+          if (Number.isNaN(nota) || nota < 0 || nota > 100) error = 'La nota debe estar entre 0 y 100';
+        }
+        input.parentElement.querySelector('.nota-error').textContent = error;
+        input.classList.toggle('invalido', Boolean(error));
+        if (error) valido = false;
+      }
+      const hayNotas = inputs.some((i) => i.value !== '');
+      $('#guardar').disabled = !valido || !hayNotas;
+      return valido && hayNotas;
+    };
+    $('#lista').querySelectorAll('input[data-id]').forEach((i) => {
+      i.addEventListener('input', validarNotas);
+      i.addEventListener('change', validarNotas);
+    });
+    validarNotas();
   };
   $('#grupo').onchange = (e) => { state.grupoId = Number(e.target.value); cargar(); };
   $('#guardar').onclick = async () => {
+    if (!validarNotas()) return;
     const notas = [...$('#lista').querySelectorAll('input[data-id]')].filter((i) => i.value !== '').map((i) => ({ inscripcion_id: Number(i.dataset.id), nota_final: Number(i.value) }));
-    if (!notas.length) { toast('Ingresa al menos una nota'); return; }
     try { await api(`/docente/grupos/${state.grupoId}/notas`, { method: 'PUT', body: { notas } }); toast('Notas guardadas'); cargar(); } catch (e) { toast(e.message); }
   };
   await cargar();
@@ -428,6 +577,17 @@ async function renderReportes() {
   };
 }
 
+async function renderAuditoria() {
+  const filas = await api('/admin/auditoria');
+  const cols = [
+    { key: 'creado_en', label: 'Fecha', render: (v) => String(v).replace('T', ' ').slice(0, 19) },
+    { key: 'email', label: 'Usuario' }, { key: 'accion', label: 'Acción' },
+    { key: 'tabla', label: 'Tabla' }, { key: 'registro_id', label: 'Registro' },
+    { key: 'detalles', label: 'Detalles', render: (v) => JSON.stringify(v) },
+  ];
+  $('#content').innerHTML = '<h2>Auditoría</h2>' + tabla(cols, filas);
+}
+
 function navegar() {
   document.querySelectorAll('#menu button').forEach((b) => b.classList.toggle('active', b.dataset.sec === state.section));
   render().catch((e) => toast(e.message));
@@ -446,8 +606,25 @@ function renderApp() {
 }
 
 async function init() {
+  const btnLogin = $('#login-form button[type="submit"]');
+  const validarLogin = () => {
+    const email = $('#login-email').value.trim();
+    const password = $('#login-password').value;
+    let error = '';
+    if (!email) error = 'Ingresa tu correo institucional';
+    else if (!RE_EMAIL.test(email)) error = 'Correo electrónico inválido';
+    else if (!password) error = 'Ingresa tu contraseña';
+    $('#login-error').textContent = error;
+    btnLogin.disabled = Boolean(error);
+    return !error;
+  };
+  $('#login-email').addEventListener('input', validarLogin);
+  $('#login-password').addEventListener('input', validarLogin);
+  validarLogin();
+
   $('#login-form').onsubmit = async (e) => {
     e.preventDefault();
+    if (!validarLogin()) return;
     $('#login-error').textContent = '';
     try {
       const datos = await api('/auth/login', { method: 'POST', body: { email: $('#login-email').value, password: $('#login-password').value } });
@@ -466,8 +643,8 @@ async function init() {
   $('#modal-cancel').onclick = cerrarModal;
   $('#modal-save').onclick = () => state.modalSubmit?.();
   $('#btn-password').onclick = async () => abrirFormulario('Cambiar contraseña', [
-    { name: 'actual', label: 'Contraseña actual', type: 'password' },
-    { name: 'nueva', label: 'Nueva contraseña', type: 'password' },
+    { name: 'actual', label: 'Contraseña actual', type: 'password', minLength: 1 },
+    { name: 'nueva', label: 'Nueva contraseña (mín. 8)', type: 'password', minLength: 8, validar: (v, form) => v === form.elements.actual.value ? 'Debe ser diferente a la actual' : '' },
   ], null, async (d) => { await api('/auth/cambiar-password', { method: 'POST', body: d }); toast('Contraseña actualizada'); });
   if (state.token && state.user) {
     try { await api('/auth/me'); renderApp(); }

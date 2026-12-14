@@ -48,5 +48,7 @@ app.include_router(calificaciones.router)
 app.include_router(reportes.router)
 
 frontend = Path(__file__).resolve().parent.parent / "frontend"
-if frontend.is_dir():
-    app.mount("/", StaticFiles(directory=str(frontend), html=True), name="frontend")
+build = frontend / "dist"
+directorio_frontend = build if (build / "index.html").is_file() else frontend
+if directorio_frontend.is_dir():
+    app.mount("/", StaticFiles(directory=str(directorio_frontend), html=True), name="frontend")

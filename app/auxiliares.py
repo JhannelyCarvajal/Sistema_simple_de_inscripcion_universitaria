@@ -31,6 +31,50 @@ def actualizar(cur, tabla: str, registro_id: int, valores: dict) -> None:
     cur.execute(consulta, (*campos.values(), registro_id))
 
 
+def registrar_auditoria(cur, usuario_id, accion: str, tabla: str, registro_id, detalles: dict | None = None):
+    import json
+
+    cur.execute(
+        """INSERT INTO auditoria (usuario_id, accion, tabla, registro_id, detalles)
+           VALUES (%s, %s, %s, %s, %s::jsonb)""",
+        (usuario_id, accion, tabla, registro_id, json.dumps(detalles or {}, ensure_ascii=False)),
+    )
+
+
+def choques_de_grupos(cur, estudiante_id: int, periodo_id: int, bloques_por_grupo: dict) -> dict:
+    """Versión optimizada: una sola consulta para todos los grupos de la oferta."""
+    existentes = cur.execute(
+        """SELECT h.dia_semana, h.hora_inicio, h.hora_fin,
+                  m.codigo AS materia_codigo, g.paralelo
+             FROM inscripciones i
+             JOIN grupos g ON g.id = i.grupo_id
+             JOIN materias m ON m.id = g.materia_id
+             JOIN horarios h ON h.grupo_id = g.id
+            WHERE i.estudiante_id = %s AND g.periodo_id = %s AND i.estado <> 'retirado'""",
+        (estudiante_id, periodo_id),
+    ).fetchall()
+    resultado = {}
+    for grupo_id, bloques in bloques_por_grupo.items():
+        choques = []
+        for nuevo in bloques:
+            for e in existentes:
+                actual = {
+                    "dia_semana": e["dia_semana"],
+                    "hora_inicio": e["hora_inicio"].strftime("%H:%M"),
+                    "hora_fin": e["hora_fin"].strftime("%H:%M"),
+                }
+                if se_solapan(nuevo, actual):
+                    choques.append({
+                        "materia": e["materia_codigo"],
+                        "paralelo": e["paralelo"],
+                        "dia_semana": e["dia_semana"],
+                        "hora_inicio": actual["hora_inicio"],
+                        "hora_fin": actual["hora_fin"],
+                    })
+        resultado[grupo_id] = choques
+    return resultado
+
+
 def periodo_activo(cur):
     return cur.execute(
         "SELECT * FROM periodos_academicos WHERE activo = true ORDER BY id LIMIT 1"

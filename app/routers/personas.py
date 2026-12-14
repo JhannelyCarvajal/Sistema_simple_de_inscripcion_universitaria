@@ -2,7 +2,7 @@ import secrets
 
 from fastapi import APIRouter, Depends
 
-from ..auxiliares import actualizar, obtener_o_404
+from ..auxiliares import actualizar, obtener_o_404, registrar_auditoria
 from ..db import connection, cursor
 from ..schemas import (
     DocenteIn,
@@ -99,7 +99,7 @@ def editar_estudiante(estudiante_id: int, datos: EstudianteUpdate, _=admin):
 
 
 @router.patch("/api/estudiantes/{estudiante_id}/estado")
-def cambiar_estado_estudiante(estudiante_id: int, datos: EstadoIn, _=admin):
+def cambiar_estado_estudiante(estudiante_id: int, datos: EstadoIn, usuario: dict = admin):
     with connection() as conn, cursor(conn) as cur:
         estudiante = obtener_o_404(cur, "estudiantes", estudiante_id)
         with conn.transaction():
@@ -110,6 +110,10 @@ def cambiar_estado_estudiante(estudiante_id: int, datos: EstadoIn, _=admin):
             cur.execute(
                 "UPDATE usuarios SET activo = %s WHERE id = %s",
                 (datos.estado == "activo", estudiante["usuario_id"]),
+            )
+            registrar_auditoria(
+                cur, usuario["id"], "CAMBIO_ESTADO", "estudiantes", estudiante_id,
+                {"estado_nuevo": datos.estado},
             )
     return {"mensaje": f"Estado cambiado a {datos.estado}", "estado": datos.estado}
 
@@ -190,12 +194,16 @@ def cambiar_estado_docente(docente_id: int, datos: EstadoIn, _=admin):
 
 
 @router.post("/api/usuarios/{usuario_id}/reset-password")
-def reset_password(usuario_id: int, datos: ResetPasswordIn | None = None, _=admin):
+def reset_password(usuario_id: int, datos: ResetPasswordIn | None = None, usuario: dict = admin):
     clave = datos.nueva if datos else _temporal()
     with connection() as conn, cursor(conn) as cur:
         obtener_o_404(cur, "usuarios", usuario_id)
         cur.execute(
             "UPDATE usuarios SET password_hash = %s WHERE id = %s",
             (hash_password(clave), usuario_id),
+        )
+        registrar_auditoria(
+            cur, usuario["id"], "RESET_PASSWORD", "usuarios", usuario_id,
+            {"temporal": datos is None},
         )
     return {"mensaje": "Contraseña restablecida", "password_temporal": None if datos else clave}

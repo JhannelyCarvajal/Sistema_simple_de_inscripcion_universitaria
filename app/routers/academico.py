@@ -11,10 +11,13 @@ cualquiera = Depends(usuario_actual)
 
 
 @router.get("/api/facultades")
-def listar_facultades(limit: int = 100, offset: int = 0, _=cualquiera):
+def listar_facultades(q: str = "", limit: int = 100, offset: int = 0, _=cualquiera):
     with connection() as conn, cursor(conn) as cur:
         return cur.execute(
-            "SELECT * FROM facultades ORDER BY nombre LIMIT %s OFFSET %s", (limit, offset)
+            """SELECT * FROM facultades
+                WHERE %s = '' OR nombre ILIKE %s
+                ORDER BY nombre LIMIT %s OFFSET %s""",
+            (q, f"%{q}%", limit, offset),
         ).fetchall()
 
 
@@ -48,13 +51,14 @@ def eliminar_facultad(facultad_id: int, _=admin):
 
 
 @router.get("/api/carreras")
-def listar_carreras(limit: int = 100, offset: int = 0, _=cualquiera):
+def listar_carreras(q: str = "", limit: int = 100, offset: int = 0, _=cualquiera):
     with connection() as conn, cursor(conn) as cur:
         return cur.execute(
             """SELECT c.*, f.nombre AS facultad
                  FROM carreras c JOIN facultades f ON f.id = c.facultad_id
+                WHERE %s = '' OR c.nombre ILIKE %s OR f.nombre ILIKE %s
                 ORDER BY c.nombre LIMIT %s OFFSET %s""",
-            (limit, offset),
+            (q, f"%{q}%", f"%{q}%", limit, offset),
         ).fetchall()
 
 
@@ -91,10 +95,13 @@ def eliminar_carrera(carrera_id: int, _=admin):
 
 
 @router.get("/api/materias")
-def listar_materias(limit: int = 200, offset: int = 0, _=cualquiera):
+def listar_materias(q: str = "", limit: int = 200, offset: int = 0, _=cualquiera):
     with connection() as conn, cursor(conn) as cur:
         return cur.execute(
-            "SELECT * FROM materias ORDER BY codigo LIMIT %s OFFSET %s", (limit, offset)
+            """SELECT * FROM materias
+                WHERE %s = '' OR codigo ILIKE %s OR nombre ILIKE %s
+                ORDER BY codigo LIMIT %s OFFSET %s""",
+            (q, f"%{q}%", f"%{q}%", limit, offset),
         ).fetchall()
 
 

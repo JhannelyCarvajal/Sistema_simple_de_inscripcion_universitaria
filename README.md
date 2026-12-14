@@ -2,7 +2,7 @@
 
 API REST + frontend web para gestionar la inscripción de estudiantes a grupos de materias, el registro de notas por docentes y la administración de la estructura académica.
 
-**Stack:** Python 3.12, FastAPI, uvicorn, PostgreSQL 18, psycopg 3, JWT (PyJWT), Argon2, Pydantic v2, HTML/CSS/JS sin frameworks.
+**Stack:** Python 3.12, FastAPI, uvicorn, PostgreSQL 18, psycopg 3, JWT (PyJWT), Argon2, Pydantic v2, **Vue 3 + Vite** en el frontend (TypeScript no, JavaScript). Framework backend: FastAPI. Framework frontend: Vue 3.
 
 ---
 
@@ -34,7 +34,13 @@ La base de datos `SISTEMA_INSCRIPCION_UNIVERSITARIA` contiene las tablas, vistas
 │       ├── inscripciones.py # oferta, inscripción, retiro, historial, inscripción manual
 │       ├── calificaciones.py# grupos del docente, inscritos, notas, horario
 │       └── reportes.py      # dashboard, ocupación, sin inscripciones, CSV
-├── frontend/                # index.html, styles.css, app.js
+├── web/                     # frontend Vue 3 + Vite (src/App.vue, src/styles.css)
+│   ├── package.json
+│   ├── vite.config.js      # compila a ../frontend/dist
+│   └── src/
+├── frontend/                # dist/ compilado por Vite; se sirve desde FastAPI
+├── migrations/              # 001_auditoria.sql (tabla de auditoría)
+├── tests/                   # pruebas automatizadas con pytest
 ├── crear_admin.py           # crea/actualiza el primer administrador con hash real
 ├── requirements.txt
 ├── .env.example
@@ -61,18 +67,27 @@ python -m venv .venv
 .venv\Scripts\activate        # Windows
 # source .venv/bin/activate   # Linux/Mac
 
-# 2) Instalar dependencias
+# 2) Instalar dependencias del backend
 pip install -r requirements.txt
 
-# 3) Copiar la configuración de ejemplo y editarla
+# 3) Instalar y compilar el frontend Vue 3 + Vite
+cd web && npm install && npm run build && cd ..
+
+# 4) Copiar la configuración de ejemplo y editarla
 copy .env.example .env        # Windows
 # cp .env.example .env        # Linux/Mac
 
-# 4) Crear el administrador con contraseña hasheada
+# 5) Aplicar la migración de auditoría (si la BD ya existía)
+psql -U postgres -d SISTEMA_INSCRIPCION_UNIVERSITARIA -f migrations/001_auditoria.sql
+
+# 6) Crear el administrador con contraseña hasheada
 python crear_admin.py
 
-# 5) Levantar la API
+# 7) Levantar la API
 uvicorn app.main:app --reload
+
+# 8) Ejecutar las pruebas (con la BD levantada)
+python -m pytest -q tests
 ```
 
 - Frontend: <http://127.0.0.1:8000>
@@ -177,6 +192,7 @@ El `usuario_id` y el rol siempre salen del JWT; nunca se toman del navegador. To
 | GET | `/api/admin/dashboard` | Indicadores |
 | GET | `/api/admin/reportes/ocupacion` | Ocupación (`?csv_export=true` exporta CSV) |
 | GET | `/api/admin/reportes/sin-inscripciones` | Estudiantes sin inscripción en el periodo activo |
+| GET | `/api/admin/auditoria` | Historial de cambios (quién, qué y cuándo); acepta `limit`/`offset` |
 
 ### Estudiante
 | Método | Ruta | Descripción |
@@ -260,19 +276,38 @@ Además: 401 sin token o inválido, 403 por rol o dato ajeno, 404 si no existe, 
 
 ---
 
-## 12. Frontend
+## 12. Frontend (Vue 3 + Vite)
 
-Incluye login, menú por rol y cambio de contraseña.
+El frontend está hecho con **Vue 3** (Composition API) y **Vite**. El código fuente está en `web/src/App.vue`; `npm run build` genera `frontend/dist/`, que es lo que FastAPI sirve en `/`. Si no existe el build, se sirve el `frontend/` anterior como respaldo. Para desarrollar con recarga automática: `cd web && npm run dev` (Vite proxyea `/api` al puerto 8000).
+
+Incluye login, menú por rol y cambio de contraseña. La búsqueda es **server-side y con debounce de 300 ms**: el cuadro de cada lista envía `?q=` a la API y el backend filtra con `ILIKE` usando parámetros (sin concatenación SQL). Antes el cuadro aparecía en pantallas donde el servidor no filtraba; ahora funciona en facultades, carreras, materias, aulas, periodos, grupos, estudiantes, docentes y oferta.
 
 - **Administrador:** dashboard, facultades, carreras, materias con prerrequisitos, plan de estudios, periodos con botón Activar, aulas, grupos con horarios e inscritos, estudiantes, docentes, reportes y exportación CSV.
 - **Estudiante:** resumen, oferta con filtros y botón Inscribirme (deshabilitado con razones), grilla semanal de horario, inscripciones con botón Retirarme e historial con promedio y avance.
 - **Docente:** mis grupos, lista de inscritos con formulario de notas y mi horario.
 
+### Mejoras implementadas
+
+- **Concurrencia:** al inscribir se bloquea la fila del estudiante (`SELECT ... FOR UPDATE`), por lo que dos solicitudes simultáneas no pueden superar el límite de créditos ni crear un choque de horario. El trigger sigue bloqueando el grupo para el cupo.
+- **Errores en vivo:** el frontend muestra un banner con el error devuelto por la API y valida los formularios mientras se escribe (correo, rangos numéricos, fechas, horas, contraseñas, cupo vs. capacidad del aula, notas 0-100). El botón Guardar se deshabilita hasta que el formulario es válido.
+- **Restricciones de formato:** nombres, apellidos, facultades, carreras, materias y especialidades solo aceptan letras (con acentos, espacios, guión y apóstrofo); códigos, parámetros y nombres de aula solo letras/números/guiones; cédulas y teléfonos solo números. Los caracteres no permitidos se descartan al escribir y los modelos Pydantic vuelven a validar en el servidor. Las contraseñas sí permiten símbolos, porque forman parte de su seguridad.
+- **Restricciones de usuario:** el retiro manual del administrador usa las mismas reglas que el del estudiante (no retira inscripciones calificadas ni de un periodo terminado); las notas solo se pueden registrar entre `fecha_inicio` y `fecha_fin`; no se puede reducir la capacidad de un aula por debajo del cupo de sus grupos.
+- **Auditoría:** tabla `auditoria` y endpoint `/api/admin/auditoria`. Registra inscripciones, reinscripciones, retiros, notas (con nota/estado anterior y nuevo), reset de contraseñas, cambio de estado y activación de periodos, con usuario y fecha.
+- **Rendimiento:** la oferta calcula los choques de todos los grupos con una sola consulta en lugar de una por grupo; la búsqueda usa `ILIKE` parametrizado y debounce en el cliente.
+- **Pruebas:** `tests/test_api.py` cubre roles, duplicados, reinscripción, choques, créditos, retiros, notas, capacidad de aula, ciclos, auditoría y CSV.
+
 ---
 
 ## 13. Verificación / casos de prueba
 
-Con los datos de ejemplo se validaron estos casos:
+Ejecuta la suite automatizada con la base de datos levantada:
+
+```bash
+python -m pytest -q tests
+# 9 passed
+```
+
+Además, con los datos de ejemplo se validaron estos casos:
 
 | Caso | Resultado |
 |---|---|
@@ -287,6 +322,10 @@ Con los datos de ejemplo se validaron estos casos:
 | Docente consultando grupo ajeno | 403 `PROHIBIDO` |
 | Eliminar facultad con carreras | 409 `REFERENCIA_INVALIDA` |
 | Ciclo de prerrequisitos | 409 `CICLO_PRERREQUISITOS` |
+| Retiro de inscripción con nota (estudiante o admin) | 409 `YA_CALIFICADA` |
+| Notas fuera de la ventana del periodo | 409 `PERIODO_NO_INICIADO` / `PERIODO_FINALIZADO` |
+| Bajar la capacidad de un aula con grupos asignados | 409 `CAPACIDAD_INSUFICIENTE` |
+| Consultar auditoría | lista con usuario, acción, tabla, registro y fecha |
 
 **Nota de fechas:** el periodo `2027-I` permite inscripciones hasta `2027-02-28` (hoy dentro de la ventana) pero comienza académicamente el `2027-03-01`. Por eso registrar notas antes de esa fecha responde `PERIODO_NO_INICIADO`, tal como indica la regla. Para probar notas antes, cambia temporalmente `fecha_inicio` del periodo en la BD.
 
@@ -294,4 +333,4 @@ Con los datos de ejemplo se validaron estos casos:
 
 ## 14. Mejoras opcionales
 
-Lista de espera, comprobante PDF, notificaciones por correo, auditoría de cambios, pagos/matrícula y notas por parcial.
+Lista de espera, comprobante PDF, notificaciones por correo, pagos/matrícula y notas por parcial. La auditoría de cambios ya está implementada (sección 12).
