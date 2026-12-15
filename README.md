@@ -305,6 +305,12 @@ Ejecuta la suite automatizada con la base de datos levantada:
 ```bash
 python -m pytest -q tests
 # 9 passed
+
+# Pruebas de botones del frontend (requiere npm install en web/)
+cd web
+node smoke_buttons.mjs admin
+node smoke_buttons.mjs estudiante
+node smoke_buttons.mjs docente
 ```
 
 Además, con los datos de ejemplo se validaron estos casos:

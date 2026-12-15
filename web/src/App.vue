@@ -105,6 +105,12 @@ const state = reactive({
   section: '',
   datos: [],
   extra: [],
+  carreras: [],
+  materias: [],
+  aulas: [],
+  periodos: [],
+  docentes: [],
+  estudiantes: [],
   cargando: false,
   q: '',
   periodoSeleccionado: '',
@@ -120,7 +126,6 @@ const state = reactive({
   notas: {},
   formCampos: [],
   form: {},
-  formErrores: {},
   formTitulo: '',
   modal: false,
   guardarFormulario: null,
@@ -210,14 +215,16 @@ function errorCampo(campo) {
   return ''
 }
 
+const erroresFormulario = computed(() => {
+  const errores = {}
+  for (const campo of state.formCampos) errores[campo.name] = errorCampo(campo)
+  return errores
+})
+
+const formularioValido = computed(() => Object.values(erroresFormulario.value).every((error) => !error))
+
 function validarFormulario() {
-  let valido = true
-  for (const campo of state.formCampos) {
-    const error = errorCampo(campo)
-    state.formErrores[campo.name] = error
-    if (error) valido = false
-  }
-  return valido
+  return formularioValido.value
 }
 
 function alEscribir(campo, evento) {
@@ -226,14 +233,12 @@ function alEscribir(campo, evento) {
   if (campo.name === 'aula_id') {
     state.form._capacidadAula = evento.target.selectedOptions[0]?.dataset.capacidad || ''
   }
-  validarFormulario()
 }
 
 async function abrirFormulario(titulo, campos, valores, guardar) {
   state.formTitulo = titulo
   state.formCampos = campos
   state.form = {}
-  state.formErrores = {}
   state.liveError = ''
   for (const campo of campos) {
     if (valores && campo.soloCrear) continue
@@ -249,7 +254,6 @@ async function abrirFormulario(titulo, campos, valores, guardar) {
   }
   state.guardarFormulario = guardar
   state.modal = true
-  validarFormulario()
 }
 
 async function guardar() {
@@ -353,7 +357,7 @@ async function inscribirse(grupoId) {
 }
 
 async function retirarse(id) {
-  if (!confirm('¿Retirarte de esta materia?')) return
+  if (!window.confirm('¿Retirarte de esta materia?')) return
   try {
     await api(`/estudiante/inscripciones/${id}/retirar`, { method: 'PATCH' })
     avisar('Retiro registrado')
@@ -415,7 +419,7 @@ function bloqueEn(dia, hora) {
 }
 
 async function accionesCrud(fila, accion) {
-  const id = fila.id
+  const id = fila?.id
   if (accion === 'editar') {
     await abrirFormulario(`Editar ${state.section}`, CAMPOS[state.section], fila, async (datos) => {
       await api(`/${state.section}/${id}`, { method: 'PUT', body: datos })
@@ -423,7 +427,7 @@ async function accionesCrud(fila, accion) {
       cargar()
     })
   } else if (accion === 'borrar') {
-    if (!confirm('¿Eliminar este registro?')) return
+    if (!window.confirm('¿Eliminar este registro?')) return
     try { await api(`/${state.section}/${id}`, { method: 'DELETE' }); avisar('Eliminado'); cargar() }
     catch (error) { avisar(error.message) }
   } else if (accion === 'nuevo') {
@@ -749,19 +753,19 @@ onMounted(async () => {
         <form @submit.prevent="guardar">
           <div v-for="campo in state.formCampos" :key="campo.name" class="campo">
             <label>{{ campo.label }}
-              <select v-if="campo.type === 'select'" :name="campo.name" v-model="state.form[campo.name]" @change="alEscribir(campo, $event)" :class="{ invalido: state.formErrores[campo.name] }">
+              <select v-if="campo.type === 'select'" :name="campo.name" v-model="state.form[campo.name]" @change="alEscribir(campo, $event)" :class="{ invalido: erroresFormulario[campo.name] }">
                 <option value="">Seleccione...</option>
                 <option v-for="op in campo.opcionesCargadas || []" :key="op.value" :value="op.value" :data-capacidad="op.capacidad">{{ op.label }}</option>
               </select>
-              <input v-else :type="campo.type || 'text'" :name="campo.name" v-model="state.form[campo.name]" @input="alEscribir(campo, $event)" :class="{ invalido: state.formErrores[campo.name] }" />
+              <input v-else :type="campo.type || 'text'" :name="campo.name" v-model="state.form[campo.name]" @input="alEscribir(campo, $event)" :class="{ invalido: erroresFormulario[campo.name] }" />
             </label>
-            <span class="campo-error">{{ state.formErrores[campo.name] }}</span>
+            <span class="campo-error">{{ erroresFormulario[campo.name] }}</span>
           </div>
         </form>
         <div class="error">{{ state.liveError }}</div>
         <div class="modal-actions">
           <button class="ghost" @click="state.modal = false">Cancelar</button>
-          <button class="primary" :disabled="!validarFormulario()" @click="guardar">Guardar</button>
+          <button class="primary" :disabled="!formularioValido" @click="guardar">Guardar</button>
         </div>
       </div>
     </div>
